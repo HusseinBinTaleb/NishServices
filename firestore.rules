@@ -1,0 +1,158 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Check if user is accessing their own data
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if user has 'employee' role
+    function isEmployee() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'employee';
+    }
+
+    // Check if user has 'professor' role
+    function isProfessor() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'professor';
+    }
+
+    // Check if user has 'admin' role
+    function isAdmin() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // APP METADATA (Access Codes & Config)
+    match /app_metadata/{docId} {
+      allow read: if true; // Publicly readable for registration validation (checking access codes)
+      allow write: if isAdmin();
+    }
+
+    // USERS Collection
+    match /users/{userId} {
+      // 🔒 Privacy: Only owner or staff can read detailed profiles
+      // 🔓 Exception: Everyone can read 'professor' profiles for "Find My Mentor"
+      allow read: if isOwner(userId) || isAdmin() || isEmployee() || resource.data.role == 'professor';
+      allow write: if isOwner(userId) || isAdmin();
+      
+      match /notifications/{notificationId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /chats/{chatId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // 🔔 NOTIFICATIONS QUEUE (Critical for Background Notifications)
+    match /notifications_queue/{docId} {
+      // Anyone can queue a notification (e.g. creating event/ticket), but only backend reads/deletes
+      allow create: if isAuthenticated();
+      allow read, update, delete: if false; 
+    }
+
+    // QUEUES Collection
+    match /queues/{queueId} {
+      allow read: if isAuthenticated();
+      // Allow authenticated users (students) to update counters (e.g. taking a ticket)
+      allow update: if isAuthenticated(); 
+      // Only staff can create or delete queues
+      allow create, delete: if isEmployee() || isAdmin();
+      
+      // TICKETS Sub-collection
+      match /tickets/{ticketId} {
+        allow read: if isAuthenticated();
+        // Anyone can join (create ticket)
+        allow create: if isAuthenticated();
+        // User can leave (delete own ticket) OR Employee/Admin can reset/call include
+        allow delete: if isEmployee() || isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      }
+    }
+    
+    // SUPPORT TICKETS (New)
+    match /support_tickets/{ticketId} {
+      allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isEmployee() || isAdmin());
+      allow create: if isAuthenticated();
+      allow update, delete: if isEmployee() || isAdmin();
+    }
+    
+    // MENTORS Collection
+    match /mentors/{mentorId} {
+      allow read: if isAuthenticated();
+      allow write: if isEmployee() || isAdmin();
+    }
+    
+    // EVENTS Collection
+    match /events/{eventId} {
+      allow read: if true; 
+      // 🛡️ Integrity: Ensure title exists and is not empty
+      allow create: if (isEmployee() || isAdmin()) 
+                    && request.resource.data.title is string 
+                    && request.resource.data.title.size() > 0;
+      allow update, delete: if isEmployee() || isAdmin();
+    }
+
+    // COURSES Collection
+    match /courses/{courseId} {
+      allow read: if isAuthenticated();
+      allow write: if isProfessor() || isAdmin();
+    }
+
+    // REVIEWS Collection (Top-level)
+    match /reviews/{reviewId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        // Only owner or admin can update/delete
+        allow update, delete: if isAuthenticated() && (isOwner(resource.data.uid) || isAdmin());
+        
+        match /replies/{replyId} {
+           allow read: if isAuthenticated();
+           allow create: if isAuthenticated();
+           allow update, delete: if isAuthenticated() && (isOwner(resource.data.uid) || isAdmin());
+        }
+    }
+
+    // SHUTTLES Collection
+    match /shuttles/{shuttleId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || isEmployee();
+    }
+
+    // ANNOUNCEMENTS Collection
+    match /announcements/{announcementId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || isEmployee();
+    }
+
+    // NOTES Collection
+    match /notes/{noteId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update, delete: if isOwner(resource.data.author_uid) || isOwner(resource.data.uid) || isAdmin();
+    }
+
+    // CAFETERIAS Collection
+    match /cafeterias/{cafeteriaId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+      
+      match /menu/{menuId} {
+        allow read: if isAuthenticated();
+        // Allow write if user is Admin OR if we want to allow employees later
+        allow write: if isAdmin();
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
